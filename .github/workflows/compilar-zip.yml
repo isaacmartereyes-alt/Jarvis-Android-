@@ -1,0 +1,85 @@
+name: Compilar Jarvis desde zip
+
+# Compila el zip de Jarvis MAS NUEVO que haya en la raiz del repositorio
+# (Jarvis-v1_8_0-ojo.zip, etc.). Los zip viejos se quedan ahi sin molestar.
+# Tambien puedes lanzarlo a mano desde Actions > Run workflow y elegir un zip.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "Jarvis-v*.zip"
+  workflow_dispatch:
+    inputs:
+      zip:
+        description: "Nombre del zip a compilar (vacio = el de version mas alta)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Elegir el zip
+        env:
+          ZIP_PEDIDO: ${{ github.event.inputs.zip }}
+        run: |
+          if [ -n "$ZIP_PEDIDO" ]; then
+            ZIP="$ZIP_PEDIDO"
+          else
+            ZIP=$(for f in Jarvis-v*.zip; do
+              v=$(echo "$f" | sed -E 's/^Jarvis-v([0-9]+)[._]([0-9]+)[._]([0-9]+).*/\1.\2.\3/')
+              echo "$v|$f"
+            done | sort -V | tail -1 | cut -d'|' -f2-)
+          fi
+          if [ ! -f "$ZIP" ]; then
+            echo "No encontre el zip: $ZIP"
+            ls -la
+            exit 1
+          fi
+          echo "Compilando: $ZIP"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Descomprimir
+        run: |
+          mkdir -p fuente
+          unzip -q "$ZIP" -d fuente
+          # El proyecto es la carpeta que contiene settings.gradle.kts
+          RAIZ=$(dirname "$(find fuente -name settings.gradle.kts | head -1)")
+          echo "Proyecto en: $RAIZ"
+          echo "RAIZ=$RAIZ" >> "$GITHUB_ENV"
+
+      - name: Compilar APK
+        run: |
+          cd "$RAIZ"
+          gradle --no-daemon assembleDebug
+
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-apk
+          path: ${{ env.RAIZ }}/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publicar APK en Releases (etiqueta ultima)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$RAIZ/app/build/outputs/apk/debug/app-debug.apk" Jarvis.apk
+          gh release delete ultima --yes --cleanup-tag || true
+          gh release create ultima Jarvis.apk --prerelease \
+            --title "Jarvis (ultima compilacion)" \
+            --notes "APK de depuracion generado desde $ZIP."
